@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="google" content="notranslate">
-<title>Anki CSV Builder (JP-EN v3)</title>
+<title>Anki CSV Builder (VN-EN v4)</title>
 <style>
 body{font-family:system-ui,sans-serif;margin:20px;}
 h2{margin-bottom:4px;}
@@ -16,41 +16,86 @@ th{background:#f5f5f5;}
 </style>
 </head>
 <body>
-<h2>Anki CSV Builder (JP-EN)</h2>
-<p>Map cố định: <b>1) JP | 2) Analysis | 3) Key | 4) Word | 5) (empty) | 6) Meaning | 7) EN</b><br>
-Bỏ qua: 🖼 画像キーワード, 🧩 コロケーション例</p>
+<h2>Anki CSV Builder (VN-EN)</h2>
+<p>Map cố định: <b>1) VN | 2) Analysis | 3) Key | 4) Word | 5) (empty) | 6) Meaning | 7) EN</b><br>
+Bỏ qua: 🖼 Từ khóa hình ảnh, các phần phụ khác</p>
 
 <button id="btnExample">📋 Dán ví dụ</button>
 <button id="btnPreview">🔍 Preview</button>
 <button id="btnDownload">💾 Tải CSV</button>
-<label><input type="checkbox" id="chkDedup" checked> Loại trùng theo JP</label>
+<label><input type="checkbox" id="chkDedup" checked> Loại trùng theo VN</label>
 <div class="status" id="status">Số thẻ hợp lệ: 0</div>
 
-<textarea id="input" placeholder="Dán nội dung theo format === Word #... === tại đây..."></textarea>
+<textarea id="input" placeholder="Dán nội dung theo format 📖 Từ vựng tiếng Anh... tại đây..."></textarea>
 <div id="preview"></div>
 
 <script>
 function normalize(t){return (t||"").trim().replace(/\r\n/g,"\n").replace(/\r/g,"\n");}
 
-// --- cắt block: chỉ theo === Word #... === hoặc 📖 英単語 ---
+// --- cắt block: mỗi thẻ bắt đầu bằng dòng "📖 Từ vựng tiếng Anh"
 function splitBlocks(t){
-  return t.split(/\n(?=(?:===\s*Word\s*#|📖\s*英単語))/m).filter(Boolean);
+  const s = normalize(t);
+  if(!s) return [];
+  // lookahead theo đầu dòng (multiline) để không ăn mất marker
+  return s.split(/(?=^📖\s*Từ vựng tiếng Anh)/m).filter(x => x.trim().length);
 }
 
 function parseBlocks(t){
-  const parts=splitBlocks(normalize(t));
-  const rows=[];
+  const parts = splitBlocks(t);
+  const rows = [];
+
+  // helper: lấy "value" sau nhãn dạng inline: "Label: value"
+  function inlineAfter(block, labelRe){
+    const m = block.match(new RegExp(labelRe.source + String.raw`\s*[:：]\s*([^\n]+)`, labelRe.flags));
+    return (m && m[1]) ? m[1].trim() : "";
+  }
+
+  // helper: lấy dòng ngay sau 1 header dạng:
+  // [🇻🇳 Câu tiếng Việt]
+  // <line>
+  function nextLineAfter(block, headerRe){
+    const m = block.match(new RegExp(headerRe.source + String.raw`\s*\n\s*([^\n]+)`, headerRe.flags));
+    return (m && m[1]) ? m[1].trim() : "";
+  }
+
   for(const p of parts){
-    const word=(p.match(/📖\s*Từ vựng tiếng Anh\s*[:：]?\s*(.+)/)||[])[1]||"";
-    const mean=(p.match(/Nghĩa\s*[:：]?\s*(.+)/)||[])[1]||"";
-    const jp=(p.match(/\[🇻🇳 Câu tiếng Việt\]\s*(.+)/)||[])[1]||"";
-    const en=(p.match(/\[🇺🇸 Câu tiếng Anh\]\s*(.+)/)||[])[1]||"";
-    const an=(p.match(/🔎\s*文解析\s*[:：]?\s*(.+)/)||[])[1]||"";
-    const key=(p.match(/📌\s*Key phrase\s*[:：]?\s*(.+)/)||[])[1]||"";
-    if(jp && en && word && mean){
-      rows.push([jp.trim(), an.trim(), key.trim(), word.trim(), "", mean.trim(), en.trim()]);
+    // 📖 Từ vựng tiếng Anh: worry :: /ˈwɜːri/ :: wơ-ri
+    const wordLine = inlineAfter(p, /📖\s*Từ vựng tiếng Anh/i);
+    let word = "", wordExtra = "";
+    if(wordLine){
+      const segs = wordLine.split("::").map(s => s.trim()).filter(Boolean);
+      word = segs[0] || "";
+      wordExtra = segs.slice(1).join(" :: "); // IPA/phiên âm VN...
+    }
+
+    // Nghĩa: lo lắng
+    const mean = inlineAfter(p, /Nghĩa/i);
+
+    // VN / EN nằm ở dòng sau header
+    const vn = nextLineAfter(p, /\[🇻🇳\s*Câu tiếng Việt\]/);
+    const enLine = nextLineAfter(p, /\[🇺🇸\s*Câu tiếng Anh\]/);
+
+    // EN có thể có ":: phiên âm"
+    let en = "", enPron = "";
+    if(enLine){
+      const segs = enLine.split("::").map(s => s.trim());
+      en = segs[0] || "";
+      enPron = segs.slice(1).join(" :: ").trim();
+    }
+
+    // 📌 Key phrase 💡 :: ...
+    let key = "";
+    const keyM = p.match(/📌\s*Key\s*phrase(?:\s*💡)?\s*(?:::\s*|[:：]\s*)?([^\n]+)/i);
+    if(keyM && keyM[1]) key = keyM[1].trim();
+
+    // Analysis: gom các phần phụ hữu ích
+    const an = [wordExtra, enPron].filter(Boolean).join(" | ");
+
+    if(vn && en && word && mean){
+      rows.push([vn, an, key, word, "", mean, en]);
     }
   }
+
   return rows;
 }
 
@@ -62,7 +107,7 @@ function toCSV(rows){
 function renderPreview(rows){
   const el=document.getElementById("preview");
   if(!rows.length){el.innerHTML="";return;}
-  let html="<table><tr><th>JP</th><th>Analysis</th><th>Key</th><th>Word</th><th>(empty)</th><th>Meaning</th><th>EN</th></tr>";
+  let html="<table><tr><th>VN</th><th>Analysis</th><th>Key</th><th>Word</th><th>(empty)</th><th>Meaning</th><th>EN</th></tr>";
   for(const r of rows.slice(0,10)){
     html+="<tr>"+r.map(c=>`<td>${c?c.replace(/&/g,"&amp;").replace(/</g,"&lt;"):""}</td>`).join("")+"</tr>";
   }
@@ -74,6 +119,8 @@ function setStatus(msg){document.getElementById("status").textContent=msg;}
 
 function currentRows(){
   let rows=parseBlocks(document.getElementById("input").value);
+
+  // Dedup theo cột 1 (VN) giống code cũ
   if(document.getElementById("chkDedup").checked){
     const seen=new Set();
     rows=rows.filter(r=>{
@@ -85,52 +132,31 @@ function currentRows(){
   return rows;
 }
 
-// --- ví dụ mẫu ---
-const EXAMPLE=`=== Word #1 ===
+// --- ví dụ mẫu theo format mới ---
+const EXAMPLE=`📖 Từ vựng tiếng Anh: worry :: /ˈwɜːri/ :: wơ-ri
+Nghĩa: lo lắng
 
-📖 英単語: borrow
-意味: 借りる（お金や物を人から一時的に受け取る）
+[🇻🇳 Câu tiếng Việt]
+Tôi lo lắng vì con trai tôi về nhà muộn.
 
-[日本語文]
-昨日、彼からお金を少し借りました。
-[英語文]
-I borrowed some money from him yesterday.
+[🇺🇸 Câu tiếng Anh]
+I worry because my son comes home late.::ai wơ-ri bi-cọz mai sần kầmz hôm lét
 
-📌 キーフレーズ:💡 :: 「borrow A from B」で「BからAを借りる」。反対の「lend」は「AをBに貸す」。
-🖼 画像キーワード: wallet, cash, friend, lending, coins
-🧩 コロケーション例: borrow money, borrow a book, borrow time
+📌 Key phrase 💡 :: worry because + lý do là cấu trúc rất tự nhiên khi nói về cảm xúc.
+🖼 Từ khóa hình ảnh: mother waiting, night street, clock, home door
 
-⸻
+📖 Từ vựng tiếng Anh: decide :: /dɪˈsaɪd/ :: đi-saiđ
+Nghĩa: quyết định
 
-=== Word #2 ===
+[🇻🇳 Câu tiếng Việt]
+Tôi phải quyết định trường đại học nào sẽ theo học.
 
-📖 英単語: invite
-意味: 招待する（人を食事・イベントなどに呼ぶ）
+[🇺🇸 Câu tiếng Anh]
+I have to decide which university to go to.::ai háv tu đi-saiđ quích iu-ni-vơ-si-ti tu gâu tu
 
-[日本語文]
-彼は私を彼の誕生日パーティーに招待しました。
-[英語文]
-He invited me to his birthday party.
-
-📌 キーフレーズ:💡 :: 「invite 人 to 場所／イベント」構文。「invite for」は使わない！
-🖼 画像キーワード: birthday party, friends, balloons, cake, invitation card
-🧩 コロケーション例: invite someone to dinner, invite guests, invite friends
-
-⸻
-
-=== Word #3 ===
-
-📖 英単語: decide
-意味: 決める（選択肢の中から何かを選ぶ）
-
-[日本語文]
-私はどの大学に行くか決めなければなりません。
-[英語文]
-I have to decide which university to go to.
-
-📌 キーフレーズ:💡 :: 「decide to 動詞」＝「〜することを決める」。「decide on 名詞」もよく使う。
-🖼 画像キーワード: university, student, decision, thinking, future
-🧩 コロケーション例: decide to go, decide on a plan, decide quickly`;
+📌 Key phrase 💡 :: decide to + V / decide on + N đều cực hay gặp.
+🖼 Từ khóa hình ảnh: student, campus, choices, future
+`;
 
 document.getElementById("btnExample").onclick=()=>{
   document.getElementById("input").value=EXAMPLE;
@@ -148,7 +174,7 @@ document.getElementById("btnPreview").onclick=()=>{
 document.getElementById("btnDownload").onclick=()=>{
   const rows=currentRows();
   if(!rows.length){alert("Không có thẻ hợp lệ để xuất.");return;}
-  const csv="\uFEFF"+toCSV(rows);
+  const csv="\uFEFF"+toCSV(rows); // BOM để Excel mở UTF-8 ngon hơn
   const blob=new Blob([csv],{type:"text/csv;charset=utf-8;"});
   const a=document.createElement("a");
   a.href=URL.createObjectURL(blob);

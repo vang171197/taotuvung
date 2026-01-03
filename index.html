@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="google" content="notranslate">
-<title>Anki CSV Builder (VN-EN v4)</title>
+<title>Anki CSV Builder (VN-EN v5)</title>
 <style>
 body{font-family:system-ui,sans-serif;margin:20px;}
 h2{margin-bottom:4px;}
@@ -18,7 +18,7 @@ th{background:#f5f5f5;}
 <body>
 <h2>Anki CSV Builder (VN-EN)</h2>
 <p>Map cố định: <b>1) VN | 2) Analysis | 3) Key | 4) Word | 5) (empty) | 6) Meaning | 7) EN</b><br>
-Bỏ qua: 🖼 Từ khóa hình ảnh, các phần phụ khác</p>
+Bỏ qua: 🖼 Từ khóa hình ảnh, 🧩 ...111</p>
 
 <button id="btnExample">📋 Dán ví dụ</button>
 <button id="btnPreview">🔍 Preview</button>
@@ -30,65 +30,80 @@ Bỏ qua: 🖼 Từ khóa hình ảnh, các phần phụ khác</p>
 <div id="preview"></div>
 
 <script>
-function normalize(t){return (t||"").trim().replace(/\r\n/g,"\n").replace(/\r/g,"\n");}
+function normalize(t){
+  return (t||"")
+    .replace(/\uFEFF/g,"")        // BOM
+    .replace(/\u200B/g,"")        // zero-width space
+    .replace(/\r\n/g,"\n")
+    .replace(/\r/g,"\n")
+    .trim();
+}
 
-// --- cắt block: mỗi thẻ bắt đầu bằng dòng "📖 Từ vựng tiếng Anh"
+// --- cắt block: mỗi thẻ bắt đầu ở đầu dòng với "📖 Từ vựng tiếng Anh"
+// cho phép có khoảng trắng trước 📖
 function splitBlocks(t){
   const s = normalize(t);
   if(!s) return [];
-  // lookahead theo đầu dòng (multiline) để không ăn mất marker
-  return s.split(/(?=^📖\s*Từ vựng tiếng Anh)/m).filter(x => x.trim().length);
+  // split tại mọi vị trí mà "đầu dòng" bắt đầu bằng marker
+  // (lookahead, multiline)
+  const parts = s.split(/(?=^\s*📖\s*Từ vựng tiếng Anh)/m);
+  return parts.map(x=>x.trim()).filter(Boolean);
 }
 
 function parseBlocks(t){
   const parts = splitBlocks(t);
   const rows = [];
 
-  // helper: lấy "value" sau nhãn dạng inline: "Label: value"
+  // lấy value inline: "Label: value" (cùng dòng)
   function inlineAfter(block, labelRe){
     const m = block.match(new RegExp(labelRe.source + String.raw`\s*[:：]\s*([^\n]+)`, labelRe.flags));
     return (m && m[1]) ? m[1].trim() : "";
   }
 
-  // helper: lấy dòng ngay sau 1 header dạng:
-  // [🇻🇳 Câu tiếng Việt]
-  // <line>
-  function nextLineAfter(block, headerRe){
-    const m = block.match(new RegExp(headerRe.source + String.raw`\s*\n\s*([^\n]+)`, headerRe.flags));
-    return (m && m[1]) ? m[1].trim() : "";
+  // lấy section dưới một header (header ở 1 dòng riêng),
+  // ăn nhiều dòng cho tới trước nhãn tiếp theo / block mới / hết chuỗi
+  function sectionAfter(block, headerRe){
+    const stop = String.raw`(?=\n\s*(?:📖\s*Từ vựng tiếng Anh|Nghĩa\s*[:：]|\[🇻🇳|\[🇺🇸|📌|🖼|🧩|🔎|===\s*Word\s*#|$))`;
+    const re = new RegExp(headerRe.source + String.raw`\s*\n([\s\S]*?)` + stop, headerRe.flags);
+    const m = block.match(re);
+    if(!m || !m[1]) return "";
+    // dọn rác dòng trống dư ở đầu/cuối section
+    return m[1].trim().replace(/\n{3,}/g,"\n\n");
   }
 
   for(const p of parts){
-    // 📖 Từ vựng tiếng Anh: worry :: /ˈwɜːri/ :: wơ-ri
+    // 1) Word line: "📖 Từ vựng tiếng Anh: quiet :: /.../ :: ..."
     const wordLine = inlineAfter(p, /📖\s*Từ vựng tiếng Anh/i);
     let word = "", wordExtra = "";
     if(wordLine){
-      const segs = wordLine.split("::").map(s => s.trim()).filter(Boolean);
+      const segs = wordLine.split("::").map(s=>s.trim()).filter(Boolean);
       word = segs[0] || "";
-      wordExtra = segs.slice(1).join(" :: "); // IPA/phiên âm VN...
+      wordExtra = segs.slice(1).join(" :: "); // IPA + phiên âm VN...
     }
 
-    // Nghĩa: lo lắng
+    // 2) Meaning: "Nghĩa: ..."
     const mean = inlineAfter(p, /Nghĩa/i);
 
-    // VN / EN nằm ở dòng sau header
-    const vn = nextLineAfter(p, /\[🇻🇳\s*Câu tiếng Việt\]/);
-    const enLine = nextLineAfter(p, /\[🇺🇸\s*Câu tiếng Anh\]/);
+    // 3) VN/EN sections
+    const vn = sectionAfter(p, /\[🇻🇳\s*Câu tiếng Việt\]/);
+    const enRaw = sectionAfter(p, /\[🇺🇸\s*Câu tiếng Anh\]/);
 
-    // EN có thể có ":: phiên âm"
+    // EN có thể có ":: phiên âm" ở cuối dòng/câu
     let en = "", enPron = "";
-    if(enLine){
-      const segs = enLine.split("::").map(s => s.trim());
+    if(enRaw){
+      // enRaw có thể nhiều dòng; thường câu EN là dòng đầu tiên
+      const firstLine = enRaw.split("\n")[0].trim();
+      const segs = firstLine.split("::").map(s=>s.trim());
       en = segs[0] || "";
       enPron = segs.slice(1).join(" :: ").trim();
     }
 
-    // 📌 Key phrase 💡 :: ...
+    // 4) Key phrase
     let key = "";
     const keyM = p.match(/📌\s*Key\s*phrase(?:\s*💡)?\s*(?:::\s*|[:：]\s*)?([^\n]+)/i);
     if(keyM && keyM[1]) key = keyM[1].trim();
 
-    // Analysis: gom các phần phụ hữu ích
+    // 5) Analysis: gom IPA/phiên âm word + phiên âm EN (nếu có)
     const an = [wordExtra, enPron].filter(Boolean).join(" | ");
 
     if(vn && en && word && mean){
@@ -120,7 +135,7 @@ function setStatus(msg){document.getElementById("status").textContent=msg;}
 function currentRows(){
   let rows=parseBlocks(document.getElementById("input").value);
 
-  // Dedup theo cột 1 (VN) giống code cũ
+  // Dedup theo VN (cột 1) như bản cũ
   if(document.getElementById("chkDedup").checked){
     const seen=new Set();
     rows=rows.filter(r=>{
@@ -132,8 +147,20 @@ function currentRows(){
   return rows;
 }
 
-// --- ví dụ mẫu theo format mới ---
-const EXAMPLE=`📖 Từ vựng tiếng Anh: worry :: /ˈwɜːri/ :: wơ-ri
+// --- ví dụ mẫu (2 thẻ) ---
+const EXAMPLE=`📖 Từ vựng tiếng Anh: quiet :: /ˈkwaɪət/ :: quai-ợt
+Nghĩa: yên tĩnh, ít tiếng ồn
+
+[🇻🇳 Câu tiếng Việt]
+Buổi sáng ở quán cà phê này rất yên tĩnh.
+
+[🇺🇸 Câu tiếng Anh]
+This coffee shop is very quiet in the morning.::đít-kờ-phì shop iz ve-ri quai-ợt in đờ mo-ninh
+
+📌 Key phrase 💡 :: quiet in the morning thường dùng để mô tả không gian, không dùng cho người.
+🖼 Từ khóa hình ảnh: coffee shop, morning light, empty table, window
+
+📖 Từ vựng tiếng Anh: worry :: /ˈwɜːri/ :: wơ-ri
 Nghĩa: lo lắng
 
 [🇻🇳 Câu tiếng Việt]
@@ -144,18 +171,6 @@ I worry because my son comes home late.::ai wơ-ri bi-cọz mai sần kầmz hô
 
 📌 Key phrase 💡 :: worry because + lý do là cấu trúc rất tự nhiên khi nói về cảm xúc.
 🖼 Từ khóa hình ảnh: mother waiting, night street, clock, home door
-
-📖 Từ vựng tiếng Anh: decide :: /dɪˈsaɪd/ :: đi-saiđ
-Nghĩa: quyết định
-
-[🇻🇳 Câu tiếng Việt]
-Tôi phải quyết định trường đại học nào sẽ theo học.
-
-[🇺🇸 Câu tiếng Anh]
-I have to decide which university to go to.::ai háv tu đi-saiđ quích iu-ni-vơ-si-ti tu gâu tu
-
-📌 Key phrase 💡 :: decide to + V / decide on + N đều cực hay gặp.
-🖼 Từ khóa hình ảnh: student, campus, choices, future
 `;
 
 document.getElementById("btnExample").onclick=()=>{
@@ -174,7 +189,7 @@ document.getElementById("btnPreview").onclick=()=>{
 document.getElementById("btnDownload").onclick=()=>{
   const rows=currentRows();
   if(!rows.length){alert("Không có thẻ hợp lệ để xuất.");return;}
-  const csv="\uFEFF"+toCSV(rows); // BOM để Excel mở UTF-8 ngon hơn
+  const csv="\uFEFF"+toCSV(rows);
   const blob=new Blob([csv],{type:"text/csv;charset=utf-8;"});
   const a=document.createElement("a");
   a.href=URL.createObjectURL(blob);

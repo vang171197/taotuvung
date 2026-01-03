@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="google" content="notranslate">
-<title>Anki CSV Builder (VN-EN v5)</title>
+<title>Anki CSV Builder (VN-EN v6)</title>
 <style>
 body{font-family:system-ui,sans-serif;margin:20px;}
 h2{margin-bottom:4px;}
@@ -17,8 +17,8 @@ th{background:#f5f5f5;}
 </head>
 <body>
 <h2>Anki CSV Builder (VN-EN)</h2>
-<p>Map cố định: <b>1) VN | 2) Analysis | 3) Key | 4) Word | 5) (empty) | 6) Meaning | 7) EN</b><br>
-Bỏ qua: 🖼 Từ khóa hình ảnh, 🧩 ...111</p>
+<p>Map cố định: <b>1) VN | 2) Analysis | 3) Key | 4) Word(full) | 5) (empty) | 6) Meaning | 7) EN(full)</b><br>
+Word và EN sẽ giữ nguyên cả phần sau dấu <b>::</b>.</p>
 
 <button id="btnExample">📋 Dán ví dụ</button>
 <button id="btnPreview">🔍 Preview</button>
@@ -32,85 +32,64 @@ Bỏ qua: 🖼 Từ khóa hình ảnh, 🧩 ...111</p>
 <script>
 function normalize(t){
   return (t||"")
-    .replace(/\uFEFF/g,"")        // BOM
-    .replace(/\u200B/g,"")        // zero-width space
+    .replace(/\uFEFF/g,"")
+    .replace(/\u200B/g,"")
     .replace(/\r\n/g,"\n")
     .replace(/\r/g,"\n")
     .trim();
 }
 
 // --- cắt block: mỗi thẻ bắt đầu ở đầu dòng với "📖 Từ vựng tiếng Anh"
-// cho phép có khoảng trắng trước 📖
 function splitBlocks(t){
   const s = normalize(t);
   if(!s) return [];
-  // split tại mọi vị trí mà "đầu dòng" bắt đầu bằng marker
-  // (lookahead, multiline)
-  const parts = s.split(/(?=^\s*📖\s*Từ vựng tiếng Anh)/m);
-  return parts.map(x=>x.trim()).filter(Boolean);
+  return s.split(/(?=^\s*📖\s*Từ vựng tiếng Anh)/m).map(x=>x.trim()).filter(Boolean);
 }
 
 function parseBlocks(t){
   const parts = splitBlocks(t);
   const rows = [];
 
-  // lấy value inline: "Label: value" (cùng dòng)
   function inlineAfter(block, labelRe){
     const m = block.match(new RegExp(labelRe.source + String.raw`\s*[:：]\s*([^\n]+)`, labelRe.flags));
     return (m && m[1]) ? m[1].trim() : "";
   }
 
-  // lấy section dưới một header (header ở 1 dòng riêng),
-  // ăn nhiều dòng cho tới trước nhãn tiếp theo / block mới / hết chuỗi
+  // section dưới header (nhiều dòng), dừng trước nhãn tiếp theo
   function sectionAfter(block, headerRe){
     const stop = String.raw`(?=\n\s*(?:📖\s*Từ vựng tiếng Anh|Nghĩa\s*[:：]|\[🇻🇳|\[🇺🇸|📌|🖼|🧩|🔎|===\s*Word\s*#|$))`;
     const re = new RegExp(headerRe.source + String.raw`\s*\n([\s\S]*?)` + stop, headerRe.flags);
     const m = block.match(re);
     if(!m || !m[1]) return "";
-    // dọn rác dòng trống dư ở đầu/cuối section
     return m[1].trim().replace(/\n{3,}/g,"\n\n");
   }
 
   for(const p of parts){
-    // 1) Word line: "📖 Từ vựng tiếng Anh: quiet :: /.../ :: ..."
-    const wordLine = inlineAfter(p, /📖\s*Từ vựng tiếng Anh/i);
-    let word = "", wordExtra = "";
-    if(wordLine){
-      const segs = wordLine.split("::").map(s=>s.trim()).filter(Boolean);
-      word = segs[0] || "";
-      wordExtra = segs.slice(1).join(" :: "); // IPA + phiên âm VN...
-    }
+    // Word(full): lấy nguyên dòng sau "📖 Từ vựng tiếng Anh:"
+    const wordFull = inlineAfter(p, /📖\s*Từ vựng tiếng Anh/i);
 
-    // 2) Meaning: "Nghĩa: ..."
+    // Meaning
     const mean = inlineAfter(p, /Nghĩa/i);
 
-    // 3) VN/EN sections
+    // VN: có thể nhiều dòng -> giữ nguyên (nếu bạn chỉ muốn 1 dòng thì mình sẽ cắt dòng đầu)
     const vn = sectionAfter(p, /\[🇻🇳\s*Câu tiếng Việt\]/);
-    const enRaw = sectionAfter(p, /\[🇺🇸\s*Câu tiếng Anh\]/);
 
-    // EN có thể có ":: phiên âm" ở cuối dòng/câu
-    let en = "", enPron = "";
-    if(enRaw){
-      // enRaw có thể nhiều dòng; thường câu EN là dòng đầu tiên
-      const firstLine = enRaw.split("\n")[0].trim();
-      const segs = firstLine.split("::").map(s=>s.trim());
-      en = segs[0] || "";
-      enPron = segs.slice(1).join(" :: ").trim();
-    }
+    // EN(full): giữ nguyên dòng đầu tiên trong section (thường chỉ 1 dòng) và GIỮ cả :: phiên âm
+    const enSection = sectionAfter(p, /\[🇺🇸\s*Câu tiếng Anh\]/);
+    const enFull = enSection ? enSection.split("\n")[0].trim() : "";
 
-    // 4) Key phrase
+    // Key phrase
     let key = "";
     const keyM = p.match(/📌\s*Key\s*phrase(?:\s*💡)?\s*(?:::\s*|[:：]\s*)?([^\n]+)/i);
     if(keyM && keyM[1]) key = keyM[1].trim();
 
-    // 5) Analysis: gom IPA/phiên âm word + phiên âm EN (nếu có)
-    const an = [wordExtra, enPron].filter(Boolean).join(" | ");
+    // Analysis (để trống theo yêu cầu mới; bạn muốn nhét gì vào đây nói mình)
+    const an = "";
 
-    if(vn && en && word && mean){
-      rows.push([vn, an, key, word, "", mean, en]);
+    if(vn && enFull && wordFull && mean){
+      rows.push([vn, an, key, wordFull, "", mean, enFull]);
     }
   }
-
   return rows;
 }
 
@@ -122,7 +101,7 @@ function toCSV(rows){
 function renderPreview(rows){
   const el=document.getElementById("preview");
   if(!rows.length){el.innerHTML="";return;}
-  let html="<table><tr><th>VN</th><th>Analysis</th><th>Key</th><th>Word</th><th>(empty)</th><th>Meaning</th><th>EN</th></tr>";
+  let html="<table><tr><th>VN</th><th>Analysis</th><th>Key</th><th>Word(full)</th><th>(empty)</th><th>Meaning</th><th>EN(full)</th></tr>";
   for(const r of rows.slice(0,10)){
     html+="<tr>"+r.map(c=>`<td>${c?c.replace(/&/g,"&amp;").replace(/</g,"&lt;"):""}</td>`).join("")+"</tr>";
   }
@@ -134,8 +113,6 @@ function setStatus(msg){document.getElementById("status").textContent=msg;}
 
 function currentRows(){
   let rows=parseBlocks(document.getElementById("input").value);
-
-  // Dedup theo VN (cột 1) như bản cũ
   if(document.getElementById("chkDedup").checked){
     const seen=new Set();
     rows=rows.filter(r=>{
@@ -147,7 +124,6 @@ function currentRows(){
   return rows;
 }
 
-// --- ví dụ mẫu (2 thẻ) ---
 const EXAMPLE=`📖 Từ vựng tiếng Anh: quiet :: /ˈkwaɪət/ :: quai-ợt
 Nghĩa: yên tĩnh, ít tiếng ồn
 
